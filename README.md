@@ -58,7 +58,7 @@ python -m venv .venv
 
 ```powershell
 $env:PYTHONPATH="src"
-.\.venv\Scripts\python.exe -c "import json; from portal_bridge.har_analyzer import analyze_har_file; print(json.dumps(analyze_har_file('fixtures/quotes_login_flow.har'), indent=2))"
+.\.venv\Scripts\python.exe -m portal_bridge.har_analyzer fixtures\quotes_login_flow.har
 ```
 
 ### Deploy & Tear Down on AWS (`eu-north-1`)

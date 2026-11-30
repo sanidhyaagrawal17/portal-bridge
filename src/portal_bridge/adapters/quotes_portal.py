@@ -14,9 +14,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from ..safe_logging import get_logger, log_event
 from .base import (
@@ -54,8 +57,8 @@ def extract_csrf_token(html: str) -> str:
     return str(token_input["value"])
 
 
-def parse_quotes_html(html: str) -> tuple[bool, list[dict[str, Any]]]:
-    """Parse authenticated indicator and structured quote records from HTML."""
+def parse_quotes_html(html: str) -> tuple[bool, list[dict[str, Any]], str | None]:
+    """Parse authenticated indicator, structured quote records, and next-page href from HTML."""
     soup = BeautifulSoup(html, "html.parser")
     is_authenticated = soup.find("a", href="/logout") is not None
 
@@ -73,7 +76,9 @@ def parse_quotes_html(html: str) -> tuple[bool, list[dict[str, Any]]]:
                 "tags": [t.get_text(strip=True) for t in tag_els],
             }
         )
-    return is_authenticated, records
+    next_link = soup.select_one("li.next a[href]")
+    next_href = str(next_link["href"]) if next_link else None
+    return is_authenticated, records, next_href
 
 
 class QuotesPortalAdapter(BasePortalAdapter):
@@ -127,6 +132,18 @@ class QuotesPortalAdapter(BasePortalAdapter):
 
     def _build_session(self, cookies: dict[str, str] | None = None) -> requests.Session:
         session = self._session_factory()
+        # Safe GET-only exponential backoff for transient 502/503/504 errors;
+        # NEVER blindly retry non-idempotent POST requests.
+        retry = Retry(
+            total=2,
+            backoff_factor=0.3,
+            status_forcelist=(502, 503, 504),
+            allowed_methods=frozenset({"GET"}),
+        )
+        http_adapter = HTTPAdapter(max_retries=retry)
+        if hasattr(session, "mount"):
+            session.mount("https://", http_adapter)
+            session.mount("http://", http_adapter)
         session.headers.update(
             {
                 "User-Agent": DEFAULT_USER_AGENT,
@@ -191,7 +208,7 @@ class QuotesPortalAdapter(BasePortalAdapter):
             diag = classify_http_failure(post_resp.status_code, dict(post_resp.headers), post_resp.text)
             raise PortalBlockedError(f"POST /login rejected with HTTP {post_resp.status_code}", details=diag)
 
-        is_auth, _ = parse_quotes_html(post_resp.text)
+        is_auth, _, _ = parse_quotes_html(post_resp.text)
         cookies = session.cookies.get_dict()
         if not is_auth or not cookies:
             raise PortalAuthError("Login replay did not establish an authenticated portal session.")
@@ -209,30 +226,38 @@ class QuotesPortalAdapter(BasePortalAdapter):
         )
         return cookies
 
-    def fetch_records(self, cookies: dict[str, str]) -> list[dict[str, Any]]:
-        """Fetch and parse structured records using persisted session cookies."""
+    def fetch_records(self, cookies: dict[str, str], *, max_pages: int = 1) -> list[dict[str, Any]]:
+        """Fetch and parse paginated records (bounded by max_pages <= 5) using persisted cookies."""
         self.require_verified_endpoint("fetch_records")
         if not cookies:
             raise PortalAuthError("Missing session cookies; authenticate via POST /sessions/login first.")
 
+        bounded_pages = max(1, min(int(max_pages), 5))
         if self.mode == "sandbox":
             page_html = (self.fixtures_dir / "quotes_page.html").read_text(encoding="utf-8")
-            is_auth, records = parse_quotes_html(page_html)
+            is_auth, records, _ = parse_quotes_html(page_html)
             if not is_auth:
                 raise PortalAuthError("Sandbox fixture did not show an authenticated session.")
             return records
 
         session = self._build_session(cookies=cookies)
-        resp = session.get(
-            f"{self.base_url}/",
-            headers={"Referer": f"{self.base_url}/login"},
-            timeout=self.timeout,
-        )
-        if resp.status_code in (401, 403, 429):
-            diag = classify_http_failure(resp.status_code, dict(resp.headers), resp.text)
-            raise PortalBlockedError(f"GET / rejected with HTTP {resp.status_code}", details=diag)
+        all_records: list[dict[str, Any]] = []
+        next_url: str | None = f"{self.base_url}/"
+        referer = f"{self.base_url}/login"
 
-        is_auth, records = parse_quotes_html(resp.text)
-        if not is_auth:
-            raise PortalAuthError("Session cookie expired or unauthenticated; re-login required.")
-        return records
+        for _ in range(bounded_pages):
+            if not next_url:
+                break
+            resp = session.get(next_url, headers={"Referer": referer}, timeout=self.timeout)
+            if resp.status_code in (401, 403, 429):
+                diag = classify_http_failure(resp.status_code, dict(resp.headers), resp.text)
+                raise PortalBlockedError(f"GET {next_url} rejected with HTTP {resp.status_code}", details=diag)
+
+            is_auth, page_records, next_href = parse_quotes_html(resp.text)
+            if not is_auth:
+                raise PortalAuthError("Session cookie expired or unauthenticated; re-login required.")
+            all_records.extend(page_records)
+            referer = next_url
+            next_url = urljoin(f"{self.base_url}/", next_href) if next_href else None
+
+        return all_records

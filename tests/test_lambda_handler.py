@@ -123,3 +123,41 @@ def test_pdf_parse_route_extracts_fields():
     body = json.loads(resp["body"])
     assert body["fields"]["filing_id"] == "SRN-9991"
     assert body["fields"]["status"] == "FILED"
+
+
+def test_lambda_handler_routes_second_adapter_via_registry():
+    shared_store = InMemorySessionStore()
+    cfg = AppConfig(portal_mode="sandbox", aws_region="eu-north-1")
+
+    login_resp = handle_request(
+        _apigw_v2_event(
+            "POST",
+            "/sessions/login",
+            query={"portal": "json_api_portal"},
+            body={"username": "ops", "password": "secret"},
+        ),
+        config=cfg,
+        store=shared_store,
+    )
+    assert login_resp["statusCode"] == 200
+    session_key = json.loads(login_resp["body"])["session_key"]
+
+    rec_resp = handle_request(
+        _apigw_v2_event("GET", "/records", query={"session_key": session_key, "max_pages": "2"}),
+        config=cfg,
+        store=shared_store,
+    )
+    assert rec_resp["statusCode"] == 200
+    rec_body = json.loads(rec_resp["body"])
+    assert rec_body["portal"] == "json_api_portal"
+    assert rec_body["count"] == 3
+
+
+def test_lambda_handler_returns_400_for_unknown_portal():
+    resp = handle_request(
+        _apigw_v2_event("POST", "/sessions/login", query={"portal": "nonexistent"}, body={}),
+        config=AppConfig(portal_mode="sandbox"),
+        store=InMemorySessionStore(),
+    )
+    assert resp["statusCode"] == 400
+    assert json.loads(resp["body"])["error"] == "bad_request"

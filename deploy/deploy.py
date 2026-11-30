@@ -268,6 +268,17 @@ def ensure_http_api(region: str, account_id: str, function_arn: str) -> str:
         endpoint = api["ApiEndpoint"]
         print(f"      Created HTTP API: {endpoint}")
 
+    # Cap public endpoint traffic at API Gateway before Lambda runs (anti-abuse protection)
+    apigw.update_stage(
+        ApiId=api_id,
+        StageName="$default",
+        DefaultRouteSettings={
+            "ThrottlingBurstLimit": 5,
+            "ThrottlingRateLimit": 2.0,
+        },
+    )
+    print("      Applied $default stage throttling (burst=5, rate=2 req/s).")
+
     try:
         lam.add_permission(
             FunctionName=FUNCTION_NAME,

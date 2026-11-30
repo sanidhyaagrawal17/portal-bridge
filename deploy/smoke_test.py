@@ -73,12 +73,25 @@ def main() -> None:
     assert login_data["persisted_in"] == "DynamoDBSessionStore", login_data
     print(f"  [PASS] POST /sessions/login -> session_key={session_key} (DynamoDB)")
 
-    # 3. Stateless record fetch reusing DynamoDB session cookies
-    r3 = requests.get(f"{base_url}/records", params={"session_key": session_key}, timeout=20)
+    # 3. Stateless record fetch reusing DynamoDB session cookies + bounded pagination (2 pages = 20 quotes)
+    r3 = requests.get(f"{base_url}/records", params={"session_key": session_key, "max_pages": 2}, timeout=20)
     assert r3.status_code == 200, f"/records failed: {r3.status_code} {r3.text}"
     rec_data = r3.json()
-    assert rec_data["count"] >= 1, rec_data
-    print(f"  [PASS] GET /records -> {rec_data['count']} live records (first author: {rec_data['records'][0]['author']})")
+    assert rec_data["count"] == 20, rec_data
+    print(f"  [PASS] GET /records?max_pages=2 -> {rec_data['count']} live paginated records (first author: {rec_data['records'][0]['author']})")
+
+    # 3b. Verify second registered adapter (json_api_portal in sandbox mode) through same DynamoDB + Lambda handler
+    r3b_login = requests.post(
+        f"{base_url}/sessions/login",
+        params={"portal": "json_api_portal", "mode": "sandbox"},
+        json={"username": "ops-user", "password": CANARY_SECRET},
+        timeout=20,
+    )
+    assert r3b_login.status_code == 200, f"json_api_portal login failed: {r3b_login.status_code} {r3b_login.text}"
+    spa_key = r3b_login.json()["session_key"]
+    r3b_rec = requests.get(f"{base_url}/records", params={"session_key": spa_key, "max_pages": 2}, timeout=20)
+    assert r3b_rec.status_code == 200 and r3b_rec.json()["count"] == 3, r3b_rec.text
+    print(f"  [PASS] Second adapter (json_api_portal) -> 3 paginated SPA records via adapter registry")
 
     # 4. PyMuPDF + regex extraction on Lambda
     r4 = requests.post(f"{base_url}/pdf/parse", json={"pdf_base64": _make_live_test_pdf_b64()}, timeout=20)

@@ -8,6 +8,8 @@ Set-Cookie -> Cookie and CSRF token handoffs, and redacts secrets before output.
 from __future__ import annotations
 
 import json
+import re
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -16,6 +18,7 @@ from .safe_logging import REDACTED, redact_value
 
 STATIC_EXTENSIONS = (".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2")
 SENSITIVE_HEADER_NAMES = frozenset({"cookie", "set-cookie", "authorization", "x-csrf-token", "x-api-key"})
+_HTML_CSRF_RE = re.compile(r'name=["\']csrf_token["\']', re.IGNORECASE)
 
 
 def _headers_to_map(headers: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -88,6 +91,11 @@ def analyze_har_dict(har_data: dict[str, Any], *, include_static: bool = False) 
             handoffs.append(f"Step {len(steps) + 1} ({req.get('method')} {parsed.path}) reuses cookies: {reused}")
         if any("csrf" in k.lower() for k in post_fields):
             handoffs.append(f"Step {len(steps) + 1} ({req.get('method')} {parsed.path}) submits redacted CSRF token")
+        if "authorization" in req_headers:
+            handoffs.append(f"Step {len(steps) + 1} ({req.get('method')} {parsed.path}) sends redacted Authorization header")
+        resp_body_text = str(resp.get("content", {}).get("text", ""))
+        if resp_body_text and _HTML_CSRF_RE.search(resp_body_text):
+            handoffs.append(f"Step {len(steps) + 1} ({req.get('method')} {parsed.path}) response HTML embeds hidden csrf_token")
         cookies_issued.update(set_cookies)
 
         safe_req_headers = {
@@ -124,3 +132,17 @@ def analyze_har_file(har_path: str | Path, *, include_static: bool = False) -> d
     """Load a .har file from disk and return its redacted API sequence summary."""
     raw = json.loads(Path(har_path).read_text(encoding="utf-8"))
     return analyze_har_dict(raw, include_static=include_static)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if not args:
+        print("Usage: python -m portal_bridge.har_analyzer <path/to/capture.har>", file=sys.stderr)
+        return 2
+    summary = analyze_har_file(args[0])
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

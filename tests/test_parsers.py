@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pymupdf
 import pytest
@@ -14,6 +15,8 @@ from portal_bridge.parsers import (
     decode_pdf_payload,
     parse_filing_pdf,
 )
+
+FIXTURE_PDF = Path(__file__).resolve().parents[1] / "fixtures" / "sample_filing.pdf"
 
 
 def _make_sample_pdf_bytes(text: str) -> bytes:
@@ -62,3 +65,11 @@ def test_invalid_non_pdf_payload_rejected_with_400():
     with pytest.raises(InvalidDocumentError) as exc_info:
         decode_pdf_payload(base64_data=bad_b64)
     assert exc_info.value.status_code == 400
+
+
+def test_parse_saved_fixture_pdf():
+    pdf_bytes = decode_pdf_payload(raw_bytes=FIXTURE_PDF.read_bytes())
+    result = parse_filing_pdf(pdf_bytes)
+    assert result["page_count"] == 1
+    assert result["fields"]["filing_id"] == "SRN-2026-FIX01"
+    assert result["fields"]["status"] == "ACCEPTED"

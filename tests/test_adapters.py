@@ -7,12 +7,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from portal_bridge.adapters import (
+    ADAPTER_REGISTRY,
     ChallengeRequiredError,
+    JsonApiPortalAdapter,
     PendingCaptureError,
     PortalAuthError,
     PortalBlockedError,
     QuotesPortalAdapter,
     classify_http_failure,
+    get_adapter,
 )
 from portal_bridge.adapters.quotes_portal import extract_csrf_token, parse_quotes_html
 
@@ -104,6 +107,50 @@ def test_missing_csrf_raises_auth_error():
 
 
 def test_parse_quotes_detects_unauthenticated_page():
-    is_auth, records = parse_quotes_html("<html><body><a href='/login'>Login</a></body></html>")
+    is_auth, records, next_href = parse_quotes_html("<html><body><a href='/login'>Login</a></body></html>")
     assert is_auth is False
     assert records == []
+    assert next_href is None
+
+
+def test_parse_quotes_extracts_next_page_href():
+    html = (
+        "<html><body><a href='/logout'>Logout</a>"
+        "<div class='quote'><span class='text'>Hi</span><small class='author'>A</small></div>"
+        "<li class='next'><a href='/page/2/'>Next</a></li></body></html>"
+    )
+    is_auth, records, next_href = parse_quotes_html(html)
+    assert is_auth is True
+    assert len(records) == 1
+    assert next_href == "/page/2/"
+
+
+def test_quotes_adapter_mounts_get_only_retry_policy():
+    adapter = QuotesPortalAdapter(mode="live")
+    sess = adapter._build_session()
+    https_adapter = sess.get_adapter("https://quotes.toscrape.com")
+    assert https_adapter.max_retries.allowed_methods == frozenset({"GET"})
+    assert https_adapter.max_retries.total == 2
+
+
+def test_json_api_adapter_sandbox_pagination_and_501_refusal():
+    adapter = get_adapter("json_api_portal", mode="sandbox")
+    assert isinstance(adapter, JsonApiPortalAdapter)
+    assert sorted(ADAPTER_REGISTRY.keys()) == ["json_api_portal", "quotes_portal"]
+
+    state = adapter.login("legal-ops", "secret-pass")
+    assert "bearer_token" in state
+
+    page1 = adapter.fetch_records(state, max_pages=1)
+    all_pages = adapter.fetch_records(state, max_pages=2)
+    assert len(page1) == 2
+    assert len(all_pages) == 3
+
+    with pytest.raises(PendingCaptureError) as exc_info:
+        adapter.submit_filing(state, {"case_id": "CNR-MH01-2026-001"})
+    assert exc_info.value.status_code == 501
+
+
+def test_get_adapter_rejects_unknown_portal():
+    with pytest.raises(ValueError, match="Unsupported portal"):
+        get_adapter("unknown_portal")

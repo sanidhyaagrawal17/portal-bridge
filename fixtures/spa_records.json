@@ -1,0 +1,34 @@
+{
+  "pages": [
+    {
+      "page": 1,
+      "has_next": true,
+      "items": [
+        {
+          "case_id": "CNR-MH01-2026-001",
+          "court": "Bombay High Court",
+          "status": "LISTED",
+          "next_hearing": "2026-12-10"
+        },
+        {
+          "case_id": "CNR-DL02-2026-014",
+          "court": "Delhi High Court",
+          "status": "PENDING_ORDER",
+          "next_hearing": "2026-12-14"
+        }
+      ]
+    },
+    {
+      "page": 2,
+      "has_next": false,
+      "items": [
+        {
+          "case_id": "CNR-GJ03-2026-088",
+          "court": "Gujarat High Court",
+          "status": "DISPOSED",
+          "next_hearing": null
+        }
+      ]
+    }
+  ]
+}

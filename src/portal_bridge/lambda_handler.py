@@ -17,7 +17,7 @@ import secrets
 import time
 from typing import Any
 
-from .adapters import PortalAuthError, PortalBridgeError, QuotesPortalAdapter
+from .adapters import ADAPTER_REGISTRY, BasePortalAdapter, PortalAuthError, PortalBridgeError, get_adapter
 from .config import AppConfig, get_secret_param, load_config
 from .parsers import decode_pdf_payload, parse_filing_pdf
 from .safe_logging import get_logger, log_event
@@ -73,7 +73,7 @@ def handle_request(
     *,
     config: AppConfig | None = None,
     store: SessionStore | None = None,
-    adapter: QuotesPortalAdapter | None = None,
+    adapter: BasePortalAdapter | None = None,
 ) -> dict[str, Any]:
     """Core request router with dependency injection for offline unit tests."""
     cfg = config or load_config()
@@ -81,13 +81,10 @@ def handle_request(
     method, path = _extract_route(event)
     query = event.get("queryStringParameters") or {}
 
-    # Allow per-request safe mode override (?mode=sandbox|live) only when explicitly requested
+    # Allow per-request safe mode (?mode=sandbox|live) and adapter selection (?portal=...)
     requested_mode = str(query.get("mode", cfg.portal_mode)).strip().lower()
     active_mode = requested_mode if requested_mode in ("sandbox", "live") else cfg.portal_mode
-    portal = adapter or QuotesPortalAdapter(
-        mode=active_mode,
-        timeout=(cfg.request_connect_timeout_s, cfg.request_read_timeout_s),
-    )
+    requested_portal = str(query.get("portal", "quotes_portal")).strip().lower() or "quotes_portal"
 
     request_id = getattr(context, "aws_request_id", "local")
     log_event(
@@ -97,6 +94,7 @@ def handle_request(
         request_id=request_id,
         method=method,
         path=path,
+        portal=requested_portal,
         mode=active_mode,
         headers=event.get("headers") or {},  # Automatically redacted by safe_logging
     )
@@ -111,8 +109,15 @@ def handle_request(
                     "mode": active_mode,
                     "region": cfg.aws_region,
                     "session_backend": type(session_store).__name__,
+                    "registered_portals": sorted(ADAPTER_REGISTRY.keys()),
                 },
             )
+
+        portal = adapter or get_adapter(
+            requested_portal,
+            mode=active_mode,
+            timeout=(cfg.request_connect_timeout_s, cfg.request_read_timeout_s),
+        )
 
         if method == "POST" and path == "/sessions/login":
             body = _parse_json_body(event)
@@ -169,17 +174,20 @@ def handle_request(
             record = session_store.load(session_key)
             if record is None:
                 raise PortalAuthError("Session not found or expired; call POST /sessions/login again.")
-            # Respect the mode recorded when the session was established
-            record_adapter = adapter or QuotesPortalAdapter(
+            max_pages = int(query.get("max_pages", "1"))
+            # Respect the portal + mode recorded when the session was established
+            record_adapter = adapter or get_adapter(
+                record.portal,
                 mode=record.mode,
                 timeout=(cfg.request_connect_timeout_s, cfg.request_read_timeout_s),
             )
-            records = record_adapter.fetch_records(record.cookies)
+            records = record_adapter.fetch_records(record.cookies, max_pages=max_pages)
             return _json_response(
                 200,
                 {
                     "portal": record.portal,
                     "mode": record.mode,
+                    "max_pages": max(1, min(max_pages, 5)),
                     "count": len(records),
                     "records": records,
                 },
