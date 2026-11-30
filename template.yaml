@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  portal-bridge: Stateless AWS Lambda + API Gateway HTTP API (v2) + DynamoDB
+  + SSM Parameter Store web-portal integration adapter (eu-north-1).
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - x86_64
+    MemorySize: 512
+    Timeout: 20
+
+Resources:
+  SessionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: portal-bridge-sessions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  PortalBridgeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/portal-bridge-api
+      RetentionInDays: 7
+
+  PortalBridgeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: portal-bridge-api
+      CodeUri: src/
+      Handler: portal_bridge.lambda_handler.lambda_handler
+      Environment:
+        Variables:
+          PORTAL_MODE: live
+          SESSION_TABLE_NAME: !Ref SessionsTable
+          SSM_PREFIX: /portal-bridge
+          SESSION_TTL_SECONDS: '1800'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SessionsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/portal-bridge/*
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            Path: /health
+            Method: GET
+        Login:
+          Type: HttpApi
+          Properties:
+            Path: /sessions/login
+            Method: POST
+        Records:
+          Type: HttpApi
+          Properties:
+            Path: /records
+            Method: GET
+        PdfParse:
+          Type: HttpApi
+          Properties:
+            Path: /pdf/parse
+            Method: POST
+        FilingsSubmit:
+          Type: HttpApi
+          Properties:
+            Path: /filings/submit
+            Method: POST
+
+Outputs:
+  HttpApiUrl:
+    Description: API Gateway HTTP API endpoint URL
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  SessionsTableName:
+    Description: DynamoDB stateless session store table
+    Value: !Ref SessionsTable
